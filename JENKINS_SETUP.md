@@ -1,6 +1,6 @@
 # Jenkins deployment setup
 
-This pipeline builds and pushes the Anthropic Claude LLM service, deploys it to
+This pipeline tests and builds the Anthropic Claude LLM service and backend, optionally pushes them and deploys the LLM service to
 Kubernetes, and configures the ingress for `auditoai.online`.
 
 ## 1. Jenkins agent requirements
@@ -10,17 +10,22 @@ the agent. The agent user must be allowed to run Docker.
 
 ## 2. Add Jenkins credentials
 
-In **Manage Jenkins > Credentials > System > Global credentials**, add:
+In **Manage Jenkins > Credentials > System > Global credentials**, make sure these exist:
 
-| ID | Kind | Value |
-|---|---|---|
-| `dockerhub-credentials` | Username with password | Docker Hub username and access token |
-| `kubeconfig` | Secret file | Kubeconfig for the target cluster |
-| `anthropic-api-key` | Secret text | Anthropic API key |
-| `audito-tls-crt` | Secret file | TLS certificate for `auditoai.online` |
-| `audito-tls-key` | Secret file | Matching TLS private key |
+| ID | Kind | Value | Needed for |
+|---|---|---|---|
+| `github-audito` | Username with password | GitHub user and token | Checkout (already exists on the local Jenkins) |
+| `dockerhub-creds` | Username with password | Docker Hub user and access token | `PUSH_IMAGES` (already exists on the local Jenkins) |
+| `anthropic-api-key` | Secret text | Anthropic API key | `DEPLOY_TO_K8S` |
+| `kubeconfig` | Secret file | Kubeconfig of the target cluster | `DEPLOY_TO_K8S` |
 
-Do not store any of these values in Git or as plain Jenkins parameters.
+Add the Anthropic key only through the Jenkins UI. Never put it in Git, build parameters or a Dockerfile.
+
+The pipeline has two switches (build parameters, both off by default): `PUSH_IMAGES` and `DEPLOY_TO_K8S`.
+With both off it checks out, runs the LLM-service and backend tests in Docker, and builds both images: a safe CI run.
+
+NOTE: this pipeline uses `bat` steps, so it expects a Windows agent with Docker Desktop and `kubectl`.
+Production (auditoai.online) currently runs on EC2 with Docker Compose, not Kubernetes, so `DEPLOY_TO_K8S` has no live target today.
 
 ## 3. Prepare Kubernetes
 
@@ -44,7 +49,7 @@ create the appropriate `CNAME` record.
 1. Push `Jenkinsfile` and the related source/manifests to the Git repository.
 2. In Jenkins, select **New Item > Pipeline**.
 3. Under **Pipeline**, choose **Pipeline script from SCM** and select Git.
-4. Enter the repository URL and credentials, use branch `*/main`, and keep the
+4. Enter the repository URL and credentials, use branch `*/main` (or `*/merge/production-into-main` until it is merged), and keep the
    script path as `Jenkinsfile`.
 5. Run **Build Now**.
 

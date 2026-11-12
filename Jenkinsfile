@@ -1,15 +1,27 @@
+// AUDITO CI/CD - Anthropic Claude is the only LLM provider.
+// Written for a WINDOWS Jenkins agent with Docker Desktop (uses `bat`).
+// Stages: checkout -> unit tests (in Docker) -> build images -> push -> (optional) Kubernetes deploy.
+// Secrets come only from Jenkins credentials; nothing sensitive is stored in the repo.
 pipeline {
     agent any
 
     options {
         disableConcurrentBuilds()
         timestamps()
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
+    parameters {
+        booleanParam(name: 'PUSH_IMAGES', defaultValue: false, description: 'Push the built images to Docker Hub')
+        booleanParam(name: 'DEPLOY_TO_K8S', defaultValue: false, description: 'Deploy llm-service to Kubernetes (needs the kubeconfig and anthropic-api-key credentials)')
     }
 
     environment {
-        DOCKER_IMAGE = 'yashhanamghar/audito-llm-service'
-        IMAGE_TAG = "${BUILD_NUMBER}"
-        K8S_NAMESPACE = 'audito'
+        DOCKER_NAMESPACE = 'harshpaygude'
+        LLM_IMAGE        = "${DOCKER_NAMESPACE}/audito-llm-service"
+        BACKEND_IMAGE    = "${DOCKER_NAMESPACE}/audito-backend"
+        IMAGE_TAG        = "${BUILD_NUMBER}"
+        K8S_NAMESPACE    = 'audito'
     }
 
     stages {
@@ -19,64 +31,77 @@ pipeline {
             }
         }
 
-        stage('Build') {
+        stage('Test LLM service') {
             steps {
-                sh 'docker build -t $DOCKER_IMAGE:$IMAGE_TAG add-ai-llm-service'
+                // The anthropic SDK is faked in these tests: no network and no real API key needed.
+                bat '''
+                    docker run --rm -e ANTHROPIC_API_KEY=dummy-not-a-real-key -v "%WORKSPACE%:/w" -w /w/add-ai-llm-service python:3.11-slim sh -c "pip install -q /w/add-ai-core -r requirements.txt pytest httpx && python -m pytest -q"
+                '''
             }
         }
 
-        stage('Push') {
+        stage('Test backend') {
+            steps {
+                bat '''
+                    docker run --rm -v "%WORKSPACE%:/w" -w /w/add-ai-backend python:3.11-slim sh -c "pip install -q /w/add-ai-core && pip install -q /w/add-ai-core -r requirements.txt pytest httpx && python -m pytest -q"
+                '''
+            }
+        }
+
+        stage('Build images') {
+            steps {
+                // The Dockerfiles COPY add-ai-core, so the build context is the repository root.
+                bat '''
+                    docker build -f add-ai-llm-service/Dockerfile -t %LLM_IMAGE%:%IMAGE_TAG% .
+                    docker build -f add-ai-backend/Dockerfile -t %BACKEND_IMAGE%:%IMAGE_TAG% .
+                '''
+            }
+        }
+
+        stage('Push images') {
+            when { expression { params.PUSH_IMAGES } }
             steps {
                 withCredentials([usernamePassword(
-                    credentialsId: 'dockerhub-credentials',
+                    credentialsId: 'dockerhub-creds',
                     usernameVariable: 'DOCKERHUB_USERNAME',
                     passwordVariable: 'DOCKERHUB_TOKEN'
                 )]) {
-                    sh '''
-                        set +x
-                        echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
-                        docker push "$DOCKER_IMAGE:$IMAGE_TAG"
+                    bat '''
+                        @echo off
+                        echo %DOCKERHUB_TOKEN%| docker login -u %DOCKERHUB_USERNAME% --password-stdin
+                        docker push %LLM_IMAGE%:%IMAGE_TAG%
+                        docker push %BACKEND_IMAGE%:%IMAGE_TAG%
                         docker logout
                     '''
                 }
             }
         }
 
-        stage('Deploy') {
+        stage('Deploy to Kubernetes') {
+            when { expression { params.DEPLOY_TO_K8S } }
             steps {
                 withCredentials([
                     file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG'),
-                    string(credentialsId: 'anthropic-api-key', variable: 'ANTHROPIC_API_KEY'),
-                    file(credentialsId: 'audito-tls-crt', variable: 'TLS_CERT'),
-                    file(credentialsId: 'audito-tls-key', variable: 'TLS_KEY')
+                    string(credentialsId: 'anthropic-api-key', variable: 'ANTHROPIC_API_KEY')
                 ]) {
-                    sh '''
-                        set +x
+                    bat '''
+                        @echo off
                         kubectl apply -f k8s/namespace.yaml
-                        kubectl -n "$K8S_NAMESPACE" create secret generic llm-service-secret \
-                          --from-literal=ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
-                          --dry-run=client -o yaml | kubectl apply -f -
-                        kubectl -n "$K8S_NAMESPACE" create secret tls audito-tls \
-                          --cert="$TLS_CERT" --key="$TLS_KEY" \
-                          --dry-run=client -o yaml | kubectl apply -f -
+                        kubectl -n %K8S_NAMESPACE% create secret generic llm-service-secret --from-literal=ANTHROPIC_API_KEY=%ANTHROPIC_API_KEY% --dry-run=client -o yaml | kubectl apply -f -
                         kubectl apply -f k8s/llm-service-config.yaml
                         kubectl apply -f k8s/llm-service.yaml
-                        kubectl apply -f k8s/ingress.yaml
-                        kubectl -n "$K8S_NAMESPACE" set image deployment/llm-service \
-                          llm-service="$DOCKER_IMAGE:$IMAGE_TAG"
-                        kubectl -n "$K8S_NAMESPACE" rollout status deployment/llm-service --timeout=5m
+                        kubectl -n %K8S_NAMESPACE% set image deployment/llm-service llm-service=%LLM_IMAGE%:%IMAGE_TAG%
+                        kubectl -n %K8S_NAMESPACE% rollout status deployment/llm-service --timeout=5m
                     '''
                 }
             }
         }
 
         stage('Verify') {
+            when { expression { params.DEPLOY_TO_K8S } }
             steps {
                 withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
-                    sh '''
-                        kubectl -n "$K8S_NAMESPACE" get pods
-                        kubectl -n "$K8S_NAMESPACE" get ingress audito-ingress
-                    '''
+                    bat 'kubectl -n %K8S_NAMESPACE% get pods'
                 }
             }
         }
@@ -84,7 +109,7 @@ pipeline {
 
     post {
         always {
-            deleteDir()
+            cleanWs()
         }
     }
 }
