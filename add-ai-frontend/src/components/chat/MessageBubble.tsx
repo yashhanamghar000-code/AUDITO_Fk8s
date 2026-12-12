@@ -10,6 +10,7 @@ import {
   Volume2,
   Square,
   Loader2,
+  Download,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -18,6 +19,13 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import { AuditoLogo } from "@/components/brand/AuditoLogo";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { exportMessageAsPdf, exportMessageAsWord } from "@/lib/exportMessage";
 import { useAuth } from "@/contexts/AuthContext";
 import { useChat } from "@/contexts/ChatContext";
 import { useTTS } from "@/contexts/TTSContext";
@@ -69,11 +77,24 @@ function UserAvatar() {
 }
 
 export function MessageBubble({ message, isLast }: { message: Message; isLast?: boolean }) {
-  const { regenerate, reactMessage, isStreaming, sendMessage } = useChat();
+  const { regenerate, reactMessage, isStreaming, sendMessage, activeConversation } = useChat();
   const { available: ttsAvailable, playingMessageId, playbackState, toggleSpeak } = useTTS();
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
   const isThisPlaying = playingMessageId === message.id;
+
+  function precedingQuestion(): string | undefined {
+    const msgs = activeConversation?.messages ?? [];
+    const idx = msgs.findIndex((m) => m.id === message.id);
+    for (let i = idx - 1; i >= 0; i--) if (msgs[i].role === "user") return msgs[i].content;
+    return undefined;
+  }
+
+  function exportPdf() {
+    if (!exportMessageAsPdf(message, precedingQuestion())) {
+      toast.error("Allow pop-ups to export as PDF");
+    }
+  }
 
   async function copyAll() {
     await navigator.clipboard.writeText(message.content);
@@ -179,6 +200,19 @@ export function MessageBubble({ message, isLast }: { message: Message; isLast?: 
                 )}
               </IconAction>
             )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label="Export" className="h-7 w-7 rounded-md">
+                  <Download className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem onClick={() => exportMessageAsWord(message, precedingQuestion())}>
+                  Download as Word
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={exportPdf}>Save as PDF</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <IconAction
               label="Share"
               onClick={() => {
