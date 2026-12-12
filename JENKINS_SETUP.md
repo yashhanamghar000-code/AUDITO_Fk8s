@@ -1,7 +1,10 @@
 # Jenkins deployment setup
 
-This pipeline tests and builds the Anthropic Claude LLM service and backend, optionally pushes them and deploys the LLM service to
-Kubernetes, and configures the ingress for `auditoai.online`.
+This pipeline tests the LLM service and backend, builds the images of **all 12 services** (frontend, backend, worker, auth, data, embeddings,
+reranker, llm, parsing, vectorstore, sparseindex, tts), optionally pushes them to Docker Hub tagged with the build number, and deploys **all of them**
+to Kubernetes (`kubectl set image` + `rollout status` per service, namespace `audito`). If a rollout fails, the services changed by that run are rolled back.
+`DEPLOY_TO_K8S` requires `PUSH_IMAGES`. The namespace, LLM secret/config and ingress are applied each run; databases, storage and the other
+per-service config/secrets must already exist in the cluster.
 
 ## 1. Jenkins agent requirements
 
